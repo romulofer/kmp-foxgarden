@@ -9,7 +9,7 @@
 
 use std::path::{Path, PathBuf};
 
-use fg_extension::{ScaffoldContribution, ScaffoldSpec};
+use fg_extension::{LocalizedText, ScaffoldContribution, ScaffoldSpec};
 
 const GRADLE: &str = "gradle";
 const KOTLIN: &str = "kotlin";
@@ -31,6 +31,11 @@ pub fn contributions() -> Vec<ScaffoldContribution> {
         template_id: TEMPLATE.to_string(),
         template_name: "Kotlin Multiplatform".to_string(),
         runtime_versions: Vec::new(),
+        notes: vec![
+            LocalizedText::new("pt-BR", "Nenhum Gradle Wrapper é gerado — use um Gradle já instalado na máquina."),
+            LocalizedText::new("en-US", "No Gradle Wrapper is generated — use a Gradle already installed on your machine."),
+        ],
+        runtime_label: Vec::new(),
     }]
 }
 
