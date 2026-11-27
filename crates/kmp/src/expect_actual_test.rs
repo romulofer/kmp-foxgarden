@@ -1,46 +1,7 @@
 use super::*;
 
-fn names(source: &str) -> Vec<(Role, String)> {
-    declarations(source).into_iter().map(|d| (d.role, d.name)).collect()
-}
 
-#[test]
-fn reads_the_role_and_name_of_every_kind_of_declaration() {
-    let source = "\
-expect class Platform
-expect fun platformName(): String
-expect val cores: Int
-expect interface Clock
-expect object Registry
-expect fun interface Handler
-expect annotation class Marker
-expect enum class Mode
-expect fun <T> List<T>.firstOrDefault(default: T): T
-expect fun String?.shout(): String
-internal actual suspend inline fun fetch(): Unit = TODO()
-@Suppress(\"X\") actual typealias Id = Long
-";
-    let found: Vec<String> = names(source).into_iter().map(|(_, name)| name).collect();
-    assert_eq!(
-        found,
-        ["Platform", "platformName", "cores", "Clock", "Registry", "Handler", "Marker", "Mode", "firstOrDefault", "shout", "fetch", "Id"]
-    );
-    assert_eq!(names(source)[10].0, Role::Actual);
-    assert_eq!(names(source)[0].0, Role::Expect);
-}
 
-#[test]
-fn ignores_lines_that_merely_mention_the_words() {
-    let source = "val expect = 1\n// expect fun a()\nfun actualValue() {}\nprintln(\"actual fun b()\")\nclass Actual\n";
-    assert!(names(source).is_empty());
-}
-
-#[test]
-fn the_name_offset_points_at_the_name() {
-    let source = "package p\n\nexpect fun greet(): String\n";
-    let declaration = &declarations(source)[0];
-    assert_eq!(&source[declaration.name_byte..declaration.name_byte + 5], "greet");
-}
 
 fn module() -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
@@ -237,25 +198,7 @@ fn identifier_at_finds_the_word_around_a_byte() {
     assert_eq!(identifier_at("  ", 1), None);
 }
 
-#[test]
-fn parameter_types_ignore_names_defaults_and_spacing() {
-    assert_eq!(parameter_types("(a: Int, b : List<Map<String, Int>> = emptyList())"), Some(vec!["Int".into(), "List<Map<String,Int>>".into()]));
-    assert_eq!(parameter_types("(f: (Int, Int) -> Unit)"), Some(vec!["(Int,Int)->Unit".into()]));
-    assert_eq!(parameter_types("()"), Some(vec![]));
-    assert_eq!(parameter_types("(a: Int,"), None);
-    assert_eq!(parameter_types(": Int"), None);
-}
 
-#[test]
-fn overloads_pair_by_parameter_types() {
-    let expect = declaration_in("expect fun show(value: Int)\n", 0).unwrap();
-    let same = declaration_in("actual fun show(v: Int) {}\n", 0).unwrap();
-    let other = declaration_in("actual fun show(v: String) {}\n", 0).unwrap();
-    let unknown = declaration_in("actual fun show(\n", 0).unwrap();
-    assert!(expect.pairs_with(&same));
-    assert!(!expect.pairs_with(&other));
-    assert!(expect.pairs_with(&unknown), "an unreadable list is matched by name alone");
-}
 
 #[test]
 fn an_overload_jumps_only_to_the_actual_with_its_parameter_types() {
@@ -272,4 +215,40 @@ fn an_overload_jumps_only_to_the_actual_with_its_parameter_types() {
     assert_eq!(counterparts_at(&dir, "src/commonMain/kotlin/Platform.kt", "show(value: Int)").len(), 1);
     assert!(counterparts_at(&dir, "src/commonMain/kotlin/Platform.kt", "show(value: String)").is_empty());
     assert_eq!(messages(&dir), ["expect 'show' has no actual declaration"]);
+}
+
+const CLOCK: &str = "expect class Clock {\n    fun now(): Long\n    fun zone(): String\n}\nexpect fun now(): Long\n";
+
+#[test]
+fn a_member_of_an_actual_class_leads_to_the_member_of_its_expect_class() {
+    let dir = targeted_module(&[
+        ("src/commonMain/kotlin/Platform.kt", CLOCK),
+        ("src/jvmMain/kotlin/Platform.jvm.kt", "actual class Clock {\n    actual fun now(): Long = 0\n    actual fun zone(): String = \"\"\n}\nactual fun now(): Long = 1\n"),
+    ]);
+    let found = counterparts_at(&dir, "src/jvmMain/kotlin/Platform.jvm.kt", "now(): Long = 0");
+    assert_eq!(found.len(), 1, "the member, not the top-level now: {found:?}");
+    assert_eq!(found[0].byte_offset, CLOCK.find("now").unwrap());
+    let back = counterparts_at(&dir, "src/commonMain/kotlin/Platform.kt", "fun zone");
+    assert_eq!(back.len(), 1);
+    assert_eq!(declaration_lines(CLOCK), vec![0, 1, 2, 4], "the members are marked too");
+}
+
+#[test]
+fn a_member_missing_from_an_actual_class_is_flagged_only_where_the_class_exists() {
+    let dir = targeted_module(&[
+        ("src/commonMain/kotlin/Platform.kt", CLOCK),
+        ("src/jvmMain/kotlin/Platform.jvm.kt", "actual class Clock {\n    actual fun now(): Long = 0\n}\nactual fun now(): Long = 1\n"),
+        ("src/nativeMain/kotlin/Platform.native.kt", "actual fun now(): Long = 2\n"),
+    ]);
+    assert_eq!(messages(&dir), ["expect 'Clock' has no actual for iosArm64, iosX64, linuxX64", "expect 'Clock.zone' has no actual declaration"]);
+}
+
+#[test]
+fn an_actual_typealias_fulfils_the_class_and_its_members() {
+    let dir = targeted_module(&[
+        ("src/commonMain/kotlin/Platform.kt", CLOCK),
+        ("src/jvmMain/kotlin/Platform.jvm.kt", "actual typealias Clock = java.time.Clock\nactual fun now(): Long = 1\n"),
+        ("src/nativeMain/kotlin/Platform.native.kt", "actual typealias Clock = NativeClock\nactual fun now(): Long = 2\n"),
+    ]);
+    assert!(messages(&dir).is_empty(), "{:?}", messages(&dir));
 }

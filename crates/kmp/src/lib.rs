@@ -13,6 +13,7 @@ use fg_extension::{
     TaskTestResult,
 };
 
+mod declarations;
 mod expect_actual;
 mod reports;
 mod scaffold;
