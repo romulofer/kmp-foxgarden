@@ -118,3 +118,22 @@ fn members_pair_only_within_the_same_class() {
     assert!(!found[1].pairs_with(&found[2]));
     assert_eq!(found[1].qualified_name(), "A.f");
 }
+
+/// Kotlin calls it `Companion`, and its members are the class's to `actual`ize.
+#[test]
+fn the_members_of_a_companion_without_a_name_are_expects_inside_it() {
+    let source = "expect class Clock {\n    companion object {\n        fun create(): Clock\n    }\n    object Zones {\n        val utc: String\n    }\n}\n";
+    let found: Vec<String> = declarations(source).iter().map(Declaration::qualified_name).collect();
+    assert_eq!(found, ["Clock", "Clock.Companion", "Clock.Companion.create", "Clock.Zones", "Clock.Zones.utc"]);
+    let companion = &declarations(source)[1];
+    assert_eq!(&source[companion.name_byte..companion.name_byte + companion.name.len()], "companion");
+
+    let actual = "actual class Clock {\n    actual companion object : Factory {\n        actual fun create(): Clock = Clock()\n        fun other() {}\n    }\n}\n";
+    let found = declarations(actual);
+    assert_eq!(found.iter().map(Declaration::qualified_name).collect::<Vec<_>>(), ["Clock", "Clock.Companion", "Clock.Companion.create"]);
+    assert!(found[2].pairs_with(&declarations(source)[2]));
+
+    // One that is no `actual`'s own: nothing in it is.
+    let own = "actual class Clock {\n    companion object {\n        fun create() {}\n    }\n}\n";
+    assert_eq!(declarations(own).len(), 1);
+}

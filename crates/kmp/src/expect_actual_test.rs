@@ -252,3 +252,21 @@ fn an_actual_typealias_fulfils_the_class_and_its_members() {
     ]);
     assert!(messages(&dir).is_empty(), "{:?}", messages(&dir));
 }
+
+#[test]
+fn a_companions_members_are_asked_of_the_targets_whose_class_has_one() {
+    let expect = "expect class Clock {\n    companion object {\n        fun create(): Clock\n        val zone: String\n    }\n}\n";
+    let full = "actual class Clock {\n    actual companion object {\n        actual fun create() = Clock()\n        actual val zone = \"\"\n    }\n}\n";
+    let dir = targeted_module(&[
+        ("src/commonMain/kotlin/Platform.kt", expect),
+        ("src/jvmMain/kotlin/Clock.jvm.kt", full),
+        ("src/iosMain/kotlin/Clock.ios.kt", &full.replace("        actual val zone = \"\"\n", "")),
+        ("src/linuxX64Main/kotlin/Clock.linux.kt", "actual class Clock\n"),
+    ]);
+    assert_eq!(
+        messages(&dir),
+        ["expect 'Clock.Companion' has no actual for linuxX64", "expect 'Clock.Companion.zone' has no actual for iosArm64, iosX64"]
+    );
+    let found = counterparts_at(&dir, "src/commonMain/kotlin/Platform.kt", "create");
+    assert_eq!(found.iter().map(|c| c.label.as_str()).collect::<Vec<_>>(), ["iosMain", "jvmMain"]);
+}

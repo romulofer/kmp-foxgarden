@@ -262,9 +262,23 @@ fn named(source: &str, line_start: usize, line: &str, role: Role, kind: Kind, af
             break;
         }
     }
-    let (start, end) = name?;
+    let Some((start, end)) = name else { return companion(line_start, line, role, kind, container) };
     let parameters = if kind == Kind::Function { parameter_types(&source[line_start + end..]) } else { None };
     Some(Declaration { role, kind, name: line[start..end].to_string(), name_byte: line_start + start, container, parameters })
+}
+
+/// A `companion object` without a name of its own, which Kotlin calls
+/// `Companion`: declared where the word `companion` is.
+fn companion(line_start: usize, line: &str, role: Role, kind: Kind, container: Vec<String>) -> Option<Declaration> {
+    let at = line.find("companion").filter(|_| kind == Kind::Class && !container.is_empty())?;
+    line[at + "companion".len()..].trim_start().starts_with("object").then(|| Declaration {
+        role,
+        kind,
+        name: "Companion".to_string(),
+        name_byte: line_start + at,
+        container,
+        parameters: None,
+    })
 }
 
 /// The parameter types of the list `text` starts with (`(a: Int, b: List<String>)`),
