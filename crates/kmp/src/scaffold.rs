@@ -30,6 +30,7 @@ pub fn contributions() -> Vec<ScaffoldContribution> {
         language_id: KOTLIN.to_string(),
         template_id: TEMPLATE.to_string(),
         template_name: "Kotlin Multiplatform".to_string(),
+        has_namespace: true,
         runtime_versions: Vec::new(),
         notes: vec![
             LocalizedText::new("pt-BR", "Nenhum Gradle Wrapper é gerado — use um Gradle já instalado na máquina."),
