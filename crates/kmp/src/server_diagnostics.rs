@@ -12,7 +12,7 @@
 
 use std::path::Path;
 
-use crate::source_set::locate;
+use crate::source_set::{Located, locate};
 
 /// Reported on an `expect` and its `actual`s only because they share one
 /// compilation.
@@ -31,7 +31,7 @@ pub fn is_spurious(project_root: &Path, file: &Path, code: &str, message: &str) 
     if !always && !REDECLARATIONS.contains(&code) {
         return false;
     }
-    let Some((_, own_set)) = locate(project_root, file) else {
+    let Some(Located { set: own_set, .. }) = locate(project_root, file) else {
         return false;
     };
     always || source_sets_named(message, &own_set).len() > 1

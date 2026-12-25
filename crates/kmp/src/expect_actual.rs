@@ -14,15 +14,15 @@ use std::path::{Path, PathBuf};
 use fg_extension::{Counterpart, FileDiagnostic, ProblemSeverity};
 
 use crate::declarations::{Declaration, Kind, Role, declarations};
-use crate::source_set::{SOURCE_DIRS, locate};
-use crate::tasks::{build_file_text, covered, targets};
+use crate::source_set::{Located, SOURCE_DIRS, locate};
+use crate::tasks::{covered, targets};
 
 /// The declarations facing the one on the line containing `byte` in `file`:
 /// every `actual` of an `expect` and every `expect` of an `actual`, across the
 /// module's source sets. Empty for a file outside a multiplatform module and
 /// for a line that declares neither.
 pub fn counterparts(project_root: &Path, file: &Path, source: &str, byte: usize) -> Vec<Counterpart> {
-    let Some((module, _)) = locate(project_root, file) else {
+    let Some(Located { module, .. }) = locate(project_root, file) else {
         return Vec::new();
     };
     let at = byte.min(source.len());
@@ -71,7 +71,7 @@ pub fn declaration_lines(source: &str) -> Vec<usize> {
 /// identifier names no `expect`. The declaration under the caret itself is
 /// left out, so a jump never lands where it started.
 pub fn expect_definitions(project_root: &Path, file: &Path, source: &str, byte: usize) -> Vec<Counterpart> {
-    let Some((module, _)) = locate(project_root, file) else {
+    let Some(Located { module, .. }) = locate(project_root, file) else {
         return Vec::new();
     };
     let Some(name) = identifier_at(source, byte) else {
@@ -140,10 +140,12 @@ pub fn missing_actuals(project_root: &Path, file: &Path, source: &str) -> Vec<Fi
     if expects.is_empty() {
         return Vec::new();
     }
-    let Some((module, own_set)) = locate(project_root, file) else {
+    let Some(located) = locate(project_root, file) else {
         return Vec::new();
     };
-    let declared = targets(&build_file_text(&module));
+    let build = located.build(project_root);
+    let Located { module, set: own_set } = located;
+    let declared = targets(&build);
     let actuals: Vec<(String, Declaration)> = module_declarations(&module)
         .into_iter()
         .filter(|(_, _, d)| d.role == Role::Actual)
@@ -205,14 +207,16 @@ pub fn missing_actuals(project_root: &Path, file: &Path, source: &str) -> Vec<Fi
         .collect()
 }
 
-fn source_set_dirs(module: &Path) -> Vec<PathBuf> {
+/// The folder of each of `module`'s source sets.
+pub(crate) fn source_set_dirs(module: &Path) -> Vec<PathBuf> {
     let Ok(entries) = std::fs::read_dir(module.join("src")) else {
         return Vec::new();
     };
     entries.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect()
 }
 
-fn kotlin_files(dir: &Path) -> Vec<PathBuf> {
+/// Every Kotlin file below `dir`.
+pub(crate) fn kotlin_files(dir: &Path) -> Vec<PathBuf> {
     let mut files = Vec::new();
     let mut pending = vec![dir.to_path_buf()];
     while let Some(dir) = pending.pop() {

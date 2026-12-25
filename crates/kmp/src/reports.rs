@@ -13,6 +13,8 @@ use fg_extension::{TaskTestResult, TestCase, TestFailureLocation, TestOutcome};
 use quick_xml::Reader;
 use quick_xml::events::{BytesStart, Event};
 
+use crate::expect_actual::{kotlin_files, source_set_dirs};
+
 /// Every test reported by the `TEST-*.xml` files in `dirs`. A file that cannot
 /// be read or parsed is skipped, so one stale report does not hide the rest.
 pub fn task_test_results(dirs: &[PathBuf]) -> Vec<TaskTestResult> {
@@ -33,7 +35,13 @@ pub fn task_test_results(dirs: &[PathBuf]) -> Vec<TaskTestResult> {
             let Ok(xml) = std::fs::read_to_string(&file) else { continue };
             let Ok(cases) = parse(&xml) else { continue };
             let module = module_of(dir);
-            for case in cases {
+            // Outside of the JVM each class is named after the task too:
+            // `linuxX64Test.app.ClockTest`. The test's name tells the target.
+            let task = dir.file_name().map(|name| format!("{}.", name.to_string_lossy())).unwrap_or_default();
+            for mut case in cases {
+                if let Some(class) = case.classname.strip_prefix(&task) {
+                    case.classname = class.to_string();
+                }
                 let at = matches!(case.outcome, TestOutcome::Failed | TestOutcome::Errored)
                     .then(|| module.as_deref().and_then(|module| failure_location(module, &case)))
                     .flatten();
@@ -122,31 +130,80 @@ fn parse(xml: &str) -> Result<Vec<TestCase>, String> {
 }
 
 /// Where a failing `case` lives: its class's source file in any source set of
-/// `module`, and the line its stack trace blames in that file (line 1 when the
-/// trace names none).
+/// `module`, and the line its stack trace blames in that file. A native trace
+/// has no lines, and a JavaScript one may miss the test's own frame: the line is
+/// that of the test function then.
 fn failure_location(module: &Path, case: &TestCase) -> Option<TestFailureLocation> {
-    let relative = case.classname.replace('.', "/");
-    let class_file = relative.rsplit('/').next().unwrap_or(&relative).to_string();
-    let top_level = format!("{relative}.kt");
-    for set in std::fs::read_dir(module.join("src")).ok()?.flatten().map(|e| e.path()) {
-        for dir in ["kotlin", "java"] {
-            let path = set.join(dir).join(&top_level);
-            if path.is_file() {
-                let line = case.detail.as_deref().and_then(|d| blamed_line(d, &class_file)).unwrap_or(1);
-                return Some(TestFailureLocation { path, line });
-            }
-        }
-    }
-    None
+    let path = class_and_those_around(&case.classname)
+        .find_map(|class| file_named_after(module, &class).or_else(|| file_declaring(module, &class)))?;
+    let name = path.file_name().and_then(|name| name.to_str())?;
+    let line = case.detail.as_deref().and_then(|detail| blamed_line(detail, name)).or_else(|| test_line(&path, case)).unwrap_or(1);
+    Some(TestFailureLocation { path, line })
 }
 
-/// The line a stack frame names in `<class>.kt`, taking the first such frame
-/// since those above it are the assertion library's own.
-fn blamed_line(detail: &str, class_name: &str) -> Option<usize> {
-    let marker = format!("({class_name}.kt:");
-    let start = detail.find(&marker)? + marker.len();
-    let rest = &detail[start..];
-    rest[..rest.find(')')?].trim().parse().ok()
+/// `class`, then the class it is nested in, and so on: `app.ClockTest$Inner` on
+/// the JVM, `app.ClockTest.Inner` elsewhere.
+fn class_and_those_around(class: &str) -> impl Iterator<Item = String> {
+    let class = class.replace('$', ".");
+    std::iter::successors(Some(class), |class| class.rsplit_once('.').map(|(outer, _)| outer.to_string()))
+}
+
+/// The 1-based line of `path` that declares the test function of `case`, whose
+/// name comes with its target: `tells[linuxX64]`. The first after its class.
+fn test_line(path: &Path, case: &TestCase) -> Option<usize> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let class = case.classname.rsplit(['.', '$']).next()?;
+    let test = case.name.split_once('[').map_or(case.name.as_str(), |(test, _)| test);
+    let declared = [format!("fun {test}("), format!("fun `{test}`(")];
+    let lines = || text.lines().enumerate();
+    let (from, _) = lines().find(|(_, line)| declares_class(line, class))?;
+    let (at, _) = lines().skip(from).find(|(_, line)| declared.iter().any(|function| line.contains(function)))?;
+    Some(at + 1)
+}
+
+/// The file of `class` where Kotlin's conventions put it: in the folders of its
+/// package, under its own name.
+fn file_named_after(module: &Path, class: &str) -> Option<PathBuf> {
+    let relative = format!("{}.kt", class.replace('.', "/"));
+    let roots = source_set_dirs(module).into_iter().flat_map(|set| ["kotlin", "java"].map(|dir| set.join(dir)));
+    roots.map(|root| root.join(&relative)).find(|path| path.is_file())
+}
+
+/// The file that declares `class`, whatever its name and its folder: a Kotlin
+/// file may hold several classes, and its folders may leave out the package. The
+/// test source sets come first.
+fn file_declaring(module: &Path, class: &str) -> Option<PathBuf> {
+    let (package, name) = class.rsplit_once('.').unwrap_or(("", class));
+    let mut sets = source_set_dirs(module);
+    sets.sort_by_key(|set| (!set.to_string_lossy().ends_with("Test"), set.clone()));
+    let mut files = sets.iter().flat_map(|set| ["kotlin", "java"].map(|dir| set.join(dir))).flat_map(|dir| kotlin_files(&dir));
+    files.find(|path| std::fs::read_to_string(path).is_ok_and(|text| declares(&text, package, name)))
+}
+
+/// Whether a Kotlin file with this `text` is in `package` and has a top-level
+/// class or object called `name`.
+fn declares(text: &str, package: &str, name: &str) -> bool {
+    let declared_package = text.lines().find_map(|line| line.trim().strip_prefix("package ")).map_or("", str::trim);
+    declared_package == package && text.lines().any(|line| !line.starts_with(char::is_whitespace) && declares_class(line, name))
+}
+
+/// Whether `line` declares a class or an object called `name`.
+fn declares_class(line: &str, name: &str) -> bool {
+    let words: Vec<&str> = line.split(|c: char| !(c.is_alphanumeric() || c == '_')).collect();
+    let is_comment = ["//", "*", "/*"].iter().any(|mark| line.trim_start().starts_with(mark));
+    !is_comment && words.windows(2).any(|pair| ["class", "object"].contains(&pair[0]) && pair[1] == name)
+}
+
+/// The line the first stack frame in the file called `name` is at. Those above it
+/// are the assertion library's own. The JVM writes the file alone,
+/// `(ClockTest.kt:14)`, the others its path and a column too.
+fn blamed_line(detail: &str, name: &str) -> Option<usize> {
+    detail.match_indices(name).find_map(|(at, _)| {
+        let is_whole = detail[..at].ends_with(['(', '/', '\\', ' ']);
+        let rest = detail[at + name.len()..].strip_prefix(':').filter(|_| is_whole)?;
+        let end = rest.find(|c: char| !c.is_ascii_digit()).unwrap_or(rest.len());
+        rest[..end].parse().ok()
+    })
 }
 
 #[cfg(test)]

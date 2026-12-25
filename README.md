@@ -15,7 +15,8 @@ everything Kotlin itself. Both checkouts must sit beside `foxgarden`.
   run.
 - **`expect`/`actual` navigation**: from the declaration on a line, the
   matching `actual`s of an `expect` (or the `expect` of an `actual`) across the
-  module's source sets, matched by name. Offered by the command palette's
+  module's source sets, matched by name; members of an `expect class` too, those of
+  its `companion object` included. Offered by the command palette's
   "Go to expect/actual".
 
 - **Missing `actual`**: a warning on an `expect` that no `actual` of the same
@@ -25,7 +26,8 @@ everything Kotlin itself. Both checkouts must sit beside `foxgarden`.
   declared target's `<target>Test` (plus `linkDebugExecutable<Target>` for
   native ones), read from the build file and run through the project's Gradle
   wrapper. A test task ends with a pass/fail summary read from its JUnit
-  reports, each failure linking to the test in its source set.
+  reports, each failure linking to the test in its source set, whatever the file
+  is called.
 
 - **Tests of a source set**: from a file, "Run tests for this source set" runs
   `allTests` for common code and the covered targets' tests for a platform
@@ -36,11 +38,12 @@ everything Kotlin itself. Both checkouts must sit beside `foxgarden`.
   common test. It names the JVM extension's Gradle and Kotlin, so it is left out
   when that extension is disabled.
 
-Targets are read from the build file's text; `androidNative*` targets count as
-native ones (`androidTarget()` does not).
+Targets are read from the build file's text and from the build logic it uses: script
+plugins, plugin classes and functions in `buildSrc` or in a build taken in with
+`includeBuild`, by id or by the version catalog's name. `androidNative*` targets count
+as native ones (`androidTarget()` does not).
 
-Planned: run configurations for these tasks, reading targets from `kotlin { }`
-blocks that apply them indirectly, and per-source-set language server
+Planned: run configurations for these tasks, and per-source-set language server
 classpaths.
 
 ## Build

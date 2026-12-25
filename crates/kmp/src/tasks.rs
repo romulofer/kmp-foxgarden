@@ -11,7 +11,8 @@ use std::path::{Path, PathBuf};
 
 use fg_extension::{CommandSpec, ProjectTask};
 
-use crate::source_set::{locate, uses_multiplatform_plugin};
+use crate::build_logic::BuildLogic;
+use crate::source_set::{Located, locate};
 
 /// Directories a module is not looked for in.
 const SKIPPED: [&str; 7] = [".git", ".gradle", ".idea", "build", "node_modules", "out", "target"];
@@ -35,6 +36,18 @@ pub(crate) struct Target {
     /// A JS target whose block calls `browser()`: only those have a dev
     /// server to run (`nodejs()` ones have `<name>NodeRun`, not offered).
     browser: bool,
+}
+
+/// What follows one of `NATIVE_PREFIXES` in a target's name. Build logic has
+/// functions of its own that begin like one (`iosTargets()`).
+const NATIVE_ARCHITECTURES: [&str; 8] = ["X64", "X86", "Arm64", "SimulatorArm64", "DeviceArm64", "Arm32", "Arm32Hfp", "ArmV7k"];
+
+impl Target {
+    /// The tasks that may run its tests, each with a report directory of its name.
+    fn test_tasks(&self) -> Vec<String> {
+        let environments: &[&str] = if self.kind == Kind::Js { &["Node", "Browser", "D8"] } else { &[""] };
+        environments.iter().map(|environment| format!("{}{environment}Test", self.name)).collect()
+    }
 }
 
 const NATIVE_PREFIXES: [&str; 7] = ["ios", "macos", "tvos", "watchos", "linux", "mingw", "androidNative"];
@@ -94,7 +107,7 @@ fn kind_of(word: &str) -> Option<Kind> {
         "js" | "wasmJs" => Some(Kind::Js),
         _ => NATIVE_PREFIXES
             .iter()
-            .any(|prefix| word.strip_prefix(prefix).is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_uppercase())))
+            .any(|prefix| word.strip_prefix(prefix).is_some_and(|rest| NATIVE_ARCHITECTURES.contains(&rest)))
             .then_some(Kind::Native),
     }
 }
@@ -120,13 +133,15 @@ fn task_names(targets: &[Target]) -> Vec<String> {
 }
 
 /// Multiplatform modules at or below `root`: the directory and its Gradle
-/// project path (`""` for the root, `":shared"` below it).
-fn modules(root: &Path) -> Vec<(PathBuf, String)> {
+/// project path (`""` for the root, `":shared"` below it), with the targets it
+/// is built for.
+fn modules(root: &Path) -> Vec<(PathBuf, String, Vec<Target>)> {
+    let logic = BuildLogic::new(root);
     let mut found = Vec::new();
     let mut pending = vec![(root.to_path_buf(), String::new(), 0)];
     while let Some((dir, path, depth)) = pending.pop() {
-        if uses_multiplatform_plugin(&dir) {
-            found.push((dir.clone(), path.clone()));
+        if let Some(build) = logic.multiplatform_build(&dir) {
+            found.push((dir.clone(), path.clone(), targets(&build)));
         }
         if depth == MAX_DEPTH {
             continue;
@@ -154,6 +169,8 @@ fn gradle_program(root: &Path) -> PathBuf {
 /// The task running `names` (task names within the module at `path`) for the
 /// module in `dir`, launched from `root`. A test task reports into a directory
 /// named after it, and `allTests` runs every target's.
+/// A JavaScript target's test task only gathers those of its environments
+/// (`jsNodeTest`), which report on their own.
 fn build_task(root: &Path, dir: &Path, path: &str, names: &[String], declared: &[Target]) -> ProjectTask {
     let results = dir.join("build").join("test-results");
     let mut args = vec!["--console=plain".to_string()];
@@ -163,9 +180,9 @@ fn build_task(root: &Path, dir: &Path, path: &str, names: &[String], declared: &
         // The root module's tasks need no project path.
         let task = if path.is_empty() { name.clone() } else { format!("{path}:{name}") };
         if name == "allTests" {
-            report_dirs.extend(declared.iter().map(|t| results.join(format!("{}Test", t.name))));
-        } else if name.ends_with("Test") {
-            report_dirs.push(results.join(name));
+            report_dirs.extend(declared.iter().flat_map(Target::test_tasks).map(|task| results.join(task)));
+        } else if let Some(target) = declared.iter().find(|t| *name == format!("{}Test", t.name)) {
+            report_dirs.extend(target.test_tasks().into_iter().map(|task| results.join(task)));
         }
         labels.push(task.clone());
         args.push(task);
@@ -175,18 +192,10 @@ fn build_task(root: &Path, dir: &Path, path: &str, names: &[String], declared: &
     ProjectTask { label: format!("Gradle: {}", labels.join(" ")), command, report_dirs }
 }
 
-pub(crate) fn build_file_text(dir: &Path) -> String {
-    ["build.gradle.kts", "build.gradle"]
-        .iter()
-        .find_map(|name| std::fs::read_to_string(dir.join(name)).ok())
-        .unwrap_or_default()
-}
-
 /// Every per-target task of every multiplatform module in the project.
 pub fn project_tasks(root: &Path) -> Vec<ProjectTask> {
     let mut tasks = Vec::new();
-    for (dir, path) in modules(root) {
-        let declared = targets(&build_file_text(&dir));
+    for (dir, path, declared) in modules(root) {
         for name in task_names(&declared) {
             tasks.push(build_task(root, &dir, &path, &[name], &declared));
         }
@@ -215,9 +224,11 @@ pub(crate) fn covered<'a>(base: &str, declared: &'a [Target]) -> Vec<&'a Target>
 /// file outside a multiplatform module, or a source set no declared target
 /// covers.
 pub fn file_task(root: &Path, file: &Path) -> Option<ProjectTask> {
-    let (dir, set) = locate(root, file)?;
+    let located = locate(root, file)?;
+    let build = located.build(root);
+    let Located { module: dir, set } = located;
     let base = set.strip_suffix("Main").or_else(|| set.strip_suffix("Test"))?;
-    let declared = targets(&build_file_text(&dir));
+    let declared = targets(&build);
     let names: Vec<String> = if base == "common" {
         vec!["allTests".to_string()]
     } else {

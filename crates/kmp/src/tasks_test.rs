@@ -203,3 +203,15 @@ fn android_native_targets_are_native_ones_unlike_the_android_target() {
     );
     assert_eq!(covered("androidNative", &found).len(), 2);
 }
+
+/// Checked against Kotlin 2.4.0: `jsTest` itself writes no report.
+#[test]
+fn a_js_targets_tests_are_reported_by_its_environments() {
+    let dir = module_with("jvm(); js { nodejs(); browser() }");
+    let reports = |label: &str| {
+        let task = project_tasks(dir.path()).into_iter().find(|t| t.label == label).unwrap();
+        task.report_dirs.iter().map(|d| d.file_name().unwrap().to_str().unwrap().to_string()).collect::<Vec<_>>()
+    };
+    assert_eq!(reports("Gradle: jsTest"), ["jsNodeTest", "jsBrowserTest", "jsD8Test"]);
+    assert_eq!(reports("Gradle: allTests"), ["jvmTest", "jsNodeTest", "jsBrowserTest", "jsD8Test"]);
+}

@@ -9,7 +9,8 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::tasks::{build_file_text, covered, targets};
+use crate::build_logic::{is_multiplatform, multiplatform_build, names_multiplatform};
+use crate::tasks::{covered, targets};
 
 /// The directories under `src/<source set>/` that hold sources.
 pub(crate) const SOURCE_DIRS: [&str; 3] = ["kotlin", "java", "resources"];
@@ -21,12 +22,13 @@ pub(crate) const SOURCE_DIRS: [&str; 3] = ["kotlin", "java", "resources"];
 /// other file, including every file of an ordinary Gradle or Maven module,
 /// whose `src/main` and `src/test` are not source sets in this sense.
 pub fn source_set(project_root: &Path, file: &Path) -> Option<String> {
-    let (module, set) = locate(project_root, file)?;
+    let located = locate(project_root, file)?;
+    let set = located.set.clone();
     let base = set.strip_suffix("Main").or_else(|| set.strip_suffix("Test")).unwrap_or(&set);
     if base == "common" {
         return Some(set);
     }
-    let declared = targets(&build_file_text(&module));
+    let declared = targets(&located.build(project_root));
     let grouped: Vec<&str> = covered(base, &declared).iter().map(|t| t.name.as_str()).collect();
     // A target's own set (`jvmMain`) is already named by its target.
     if grouped.is_empty() || grouped == [base] {
@@ -35,8 +37,21 @@ pub fn source_set(project_root: &Path, file: &Path) -> Option<String> {
     Some(format!("{set} ({})", grouped.join(", ")))
 }
 
+/// Where a file of a multiplatform module sits.
+pub(crate) struct Located {
+    pub(crate) module: PathBuf,
+    pub(crate) set: String,
+}
+
+impl Located {
+    /// The code that says what the module is built for ([`multiplatform_build`]).
+    pub(crate) fn build(&self, project_root: &Path) -> String {
+        multiplatform_build(project_root, &self.module).unwrap_or_default()
+    }
+}
+
 /// The multiplatform module `file` sits in and the source set within it.
-pub(crate) fn locate(project_root: &Path, file: &Path) -> Option<(PathBuf, String)> {
+pub(crate) fn locate(project_root: &Path, file: &Path) -> Option<Located> {
     let relative = file.strip_prefix(project_root).ok()?;
     let parts: Vec<&str> = relative.iter().filter_map(|p| p.to_str()).collect();
     // `src/<set>/<kotlin|java|resources>/<file...>`: the first `src` that
@@ -45,21 +60,12 @@ pub(crate) fn locate(project_root: &Path, file: &Path) -> Option<(PathBuf, Strin
         .windows(4)
         .position(|w| w[0] == "src" && SOURCE_DIRS.contains(&w[2]))?;
     let module = project_root.join(parts[..at].iter().collect::<PathBuf>());
-    uses_multiplatform_plugin(&module).then(|| (module, parts[at + 1].to_string()))
-}
-
-/// Whether the Gradle build file in `module` applies the multiplatform
-/// plugin, in any spelling a build uses: `kotlin("multiplatform")`,
-/// `id("org.jetbrains.kotlin.multiplatform")`, a version-catalog alias such as
-/// `libs.plugins.kotlin.multiplatform`, or `apply plugin: '...multiplatform'`.
-pub(crate) fn uses_multiplatform_plugin(module: &Path) -> bool {
-    ["build.gradle.kts", "build.gradle"].iter().any(|name| {
-        std::fs::read_to_string(module.join(name)).is_ok_and(|text| {
-            text.lines()
-                .map(str::trim)
-                .any(|line| !line.starts_with("//") && line.contains("multiplatform"))
-        })
-    })
+    let set = parts[at + 1];
+    // `main` and `test` are an ordinary module's, whose build logic is not read
+    // to find out: this is asked at each change of tab.
+    let is_ordinary = ["main", "test"].contains(&set);
+    let applies = if is_ordinary { names_multiplatform(&module) } else { is_multiplatform(project_root, &module) };
+    applies.then(|| Located { module, set: set.to_string() })
 }
 
 #[cfg(test)]
