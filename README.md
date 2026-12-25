@@ -5,7 +5,8 @@ rather than as part of the editor.
 
 It reaches the editor only through `fg-extension`, like
 [`spring-foxgarden`](../spring-foxgarden), and builds on that extension for
-everything Kotlin itself. Both checkouts must sit beside `foxgarden`.
+everything Kotlin itself; the reader of Gradle's build files is a crate of that
+repository. Both checkouts must sit beside `foxgarden`.
 
 ## What it contributes today
 

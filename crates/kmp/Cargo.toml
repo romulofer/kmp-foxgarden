@@ -10,9 +10,11 @@ path = "src/lib.rs"
 
 # Like `foxgarden-spring`, this crate reaches the editor only through
 # `fg-extension`. Kotlin itself (grammar, language server, Gradle) is the
-# spring extension's; this one adds what only a multiplatform project has.
+# spring extension's; this one adds what only a multiplatform project has. The
+# reader of Gradle's build files is shared with that extension.
 [dependencies]
 fg-extension = { path = "../../../foxgarden/crates/extension" }
+foxgarden-gradle-logic = { path = "../../../spring-foxgarden/crates/gradle-logic" }
 quick-xml = "0.39.4"
 
 [dev-dependencies]

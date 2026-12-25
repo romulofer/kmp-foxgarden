@@ -9,7 +9,8 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::build_logic::{is_multiplatform, multiplatform_build, names_multiplatform};
+use foxgarden_gradle_logic::{is_multiplatform, multiplatform_build, names_multiplatform};
+
 use crate::tasks::{covered, targets};
 
 /// The directories under `src/<source set>/` that hold sources.

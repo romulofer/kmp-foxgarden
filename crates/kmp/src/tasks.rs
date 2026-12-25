@@ -10,8 +10,8 @@
 use std::path::{Path, PathBuf};
 
 use fg_extension::{CommandSpec, ProjectTask};
+use foxgarden_gradle_logic::BuildLogic;
 
-use crate::build_logic::BuildLogic;
 use crate::source_set::{Located, locate};
 
 /// Directories a module is not looked for in.
@@ -149,7 +149,7 @@ fn modules(root: &Path) -> Vec<(PathBuf, String, Vec<Target>)> {
         let Ok(entries) = std::fs::read_dir(&dir) else { continue };
         for child in entries.flatten().map(|e| e.path()).filter(|p| p.is_dir()) {
             let Some(name) = child.file_name().and_then(|n| n.to_str()) else { continue };
-            if name.starts_with('.') || SKIPPED.contains(&name) {
+            if name.starts_with('.') || SKIPPED.contains(&name) || logic.is_other_build(&child) {
                 continue;
             }
             pending.push((child.clone(), format!("{path}:{name}"), depth + 1));

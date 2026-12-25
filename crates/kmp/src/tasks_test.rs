@@ -215,3 +215,26 @@ fn a_js_targets_tests_are_reported_by_its_environments() {
     assert_eq!(reports("Gradle: jsTest"), ["jsNodeTest", "jsBrowserTest", "jsD8Test"]);
     assert_eq!(reports("Gradle: allTests"), ["jvmTest", "jsNodeTest", "jsBrowserTest", "jsD8Test"]);
 }
+
+/// The build that registers a plugin names it, and what the plugin applies.
+#[test]
+fn the_build_that_makes_the_plugins_offers_no_tasks() {
+    let dir = tempfile::tempdir().unwrap();
+    let write = |path: &str, text: &str| {
+        let file = dir.path().join(path);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, text).unwrap();
+    };
+    write("settings.gradle.kts", "pluginManagement { includeBuild(\"build-logic\") }\ninclude(\":shared\")\n");
+    write(
+        "build-logic/build.gradle.kts",
+        "plugins { `kotlin-dsl` }\ngradlePlugin.plugins.register(\"library\") {\n    id = \"app.library\"\n    implementationClass = \"LibraryPlugin\"\n}\n",
+    );
+    write(
+        "build-logic/src/main/kotlin/LibraryPlugin.kt",
+        "class LibraryPlugin : Plugin<Project> {\n    // applies \"org.jetbrains.kotlin.multiplatform\"\n    val id = \"org.jetbrains.kotlin.multiplatform\"\n    fun targets() { jvm() }\n}\n",
+    );
+    write("shared/build.gradle.kts", "plugins { id(\"app.library\") }\n");
+    let labels: Vec<String> = project_tasks(dir.path()).into_iter().map(|task| task.label).collect();
+    assert_eq!(labels, ["Gradle: :shared:allTests", "Gradle: :shared:jvmTest"]);
+}

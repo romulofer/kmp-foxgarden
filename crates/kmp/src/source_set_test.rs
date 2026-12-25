@@ -79,3 +79,19 @@ fn an_intermediate_set_names_the_declared_targets_it_groups() {
     assert_eq!(source_set_of(&dir, "src/jvmMain/kotlin/A.kt").as_deref(), Some("jvmMain"));
     assert_eq!(source_set_of(&dir, "src/linuxX64Main/kotlin/A.kt").as_deref(), Some("linuxX64Main"));
 }
+
+/// Its files are `src/main` and `src/test`, asked about at each change of tab.
+#[test]
+fn the_build_logic_of_an_ordinary_module_is_not_asked() {
+    let dir = tempfile::tempdir().unwrap();
+    let write = |path: &str, text: &str| {
+        let file = dir.path().join(path);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, text).unwrap();
+    };
+    write("buildSrc/src/main/kotlin/app.library.gradle.kts", "plugins { id(\"org.jetbrains.kotlin.multiplatform\") }\n");
+    write("shared/build.gradle.kts", "plugins { id(\"app.library\") }\n");
+    let set_of = |set: &str| source_set(dir.path(), &dir.path().join(format!("shared/src/{set}/kotlin/A.kt")));
+    assert_eq!(set_of("main"), None);
+    assert!(set_of("commonMain").is_some());
+}
