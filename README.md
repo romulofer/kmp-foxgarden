@@ -26,13 +26,20 @@ repository. Both checkouts must sit beside `foxgarden`.
 - **Per-target Gradle tasks**: the command palette lists `allTests` and each
   declared target's `<target>Test` (plus `linkDebugExecutable<Target>` for
   native ones), read from the build file and run through the project's Gradle
-  wrapper. A test task ends with a pass/fail summary read from its JUnit
+  wrapper, with the project's Java settings. A target whose tests only a device can run
+  (`iosArm64`) has no such task. One of these tasks can be made a run configuration. A test task ends with a pass/fail summary read from its JUnit
   reports, each failure linking to the test in its source set, whatever the file
   is called.
 
 - **Tests of a source set**: from a file, "Run tests for this source set" runs
   `allTests` for common code and the covered targets' tests for a platform
   or a group such as `iosMain`.
+
+- **▶ in the build file**: on `kotlin { }` for the tests of all targets, and on each
+  target that has some. (Tasks the file declares get one from the JVM extension.)
+
+- **▶ on a test the JVM does not run** (`jsTest`, `iosTest`, `androidUnitTest`): runs it
+  with the task of its target.
 
 - **New project template**: "Kotlin Multiplatform" in the new-project wizard for
   Gradle + Kotlin: a `jvm()` target, an `expect`/`actual` pair, a `main` and a
@@ -41,11 +48,13 @@ repository. Both checkouts must sit beside `foxgarden`.
 
 Targets are read from the build file's text and from the build logic it uses: script
 plugins, plugin classes and functions in `buildSrc` or in a build taken in with
-`includeBuild`, by id or by the version catalog's name. `androidNative*` targets count
-as native ones (`androidTarget()` does not).
+`includeBuild`, by id or by the version catalog's name. An Android target
+(`androidTarget()`, or `android { }` of the library plugin) has the tests that run on the
+computer, `testDebugUnitTest` or `testAndroidHostTest`; none with product flavors, whose
+tasks have other names.
 
-Planned: run configurations for these tasks, and per-source-set language server
-classpaths.
+The language server knows one classpath for all source sets: kotlin-language-server
+cannot take one for each.
 
 ## Build
 

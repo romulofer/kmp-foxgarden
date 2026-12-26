@@ -9,8 +9,8 @@
 use std::path::Path;
 
 use fg_extension::{
-    CURRENT_SCHEMA_VERSION, Contributions, Counterpart, Extension, ExtensionManifest, FileDiagnostic, ProjectTask, ScaffoldSpec,
-    TaskTestResult,
+    CURRENT_SCHEMA_VERSION, Contributions, Counterpart, Extension, ExtensionManifest, FileDiagnostic, ProjectTask, RunTarget,
+    ScaffoldSpec, TaskTestResult,
 };
 
 mod declarations;
@@ -78,6 +78,14 @@ impl Extension for KmpExtension {
 
     fn project_tasks(&self, project_root: &Path) -> Vec<ProjectTask> {
         tasks::project_tasks(project_root)
+    }
+
+    fn task_targets(&self, file: &Path, source: &str) -> Vec<RunTarget> {
+        tasks::task_targets(file, source)
+    }
+
+    fn target_task(&self, project_root: &Path, file: &Path, target: &RunTarget) -> Option<ProjectTask> {
+        tasks::target_task(project_root, file, target)
     }
 
     fn file_diagnostics(&self, project_root: &Path, file: &Path, source: &str) -> Vec<FileDiagnostic> {

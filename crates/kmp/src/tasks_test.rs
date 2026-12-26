@@ -1,45 +1,11 @@
 use super::*;
 
-fn names(build_file: &str) -> Vec<String> {
-    targets(build_file).into_iter().map(|t| t.name).collect()
-}
-
-#[test]
-fn reads_the_targets_a_build_file_declares() {
-    let build = "\
-kotlin {
-    jvm()
-    js(IR) { browser() }
-    wasmJs { browser() }
-    iosArm64()
-    iosX64 { binaries.framework() }
-    linuxX64()
-    // macosArm64()
-    androidTarget()
-    sourceSets { val commonMain by getting }
-}
-";
-    assert_eq!(names(build), ["jvm", "js", "wasmJs", "iosArm64", "iosX64", "linuxX64"]);
-}
-
-#[test]
-fn a_renamed_target_gives_its_tasks_the_new_name() {
-    assert_eq!(names("kotlin { jvm(\"desktop\") }"), ["desktop"]);
-    let found = targets("kotlin { jvm(\"desktop\") }");
-    assert_eq!(task_names(&found), ["allTests", "desktopTest"]);
-}
-
-#[test]
-fn words_that_only_contain_a_target_name_do_not_count() {
-    assert!(names("val jvmTarget = 17\nconfigure(jvmToolchain(17))\nval x = iosVersion\nfoo.js = 1").is_empty());
-}
-
 #[test]
 fn native_targets_also_offer_to_link_a_debug_executable() {
     let found = targets("kotlin { jvm(); iosArm64(); js() }");
     assert_eq!(
         task_names(&found),
-        ["allTests", "jvmTest", "iosArm64Test", "linkDebugExecutableIosArm64", "jsTest"]
+        ["allTests", "jvmTest", "linkDebugExecutableIosArm64", "jsTest"]
     );
 }
 
@@ -66,7 +32,6 @@ fn every_multiplatform_module_lists_its_tasks_with_its_gradle_path() {
         [
             "Gradle: :shared:allTests",
             "Gradle: :shared:jvmTest",
-            "Gradle: :shared:iosArm64Test",
             "Gradle: :shared:linkDebugExecutableIosArm64",
         ]
     );
@@ -107,10 +72,7 @@ fn test_tasks_name_the_directories_they_report_into() {
     let by_label = |label: &str| tasks.iter().find(|t| t.label == label).unwrap();
 
     assert_eq!(by_label("Gradle: :shared:jvmTest").report_dirs, [reports.join("jvmTest")]);
-    assert_eq!(
-        by_label("Gradle: :shared:allTests").report_dirs,
-        [reports.join("jvmTest"), reports.join("iosArm64Test")]
-    );
+    assert_eq!(by_label("Gradle: :shared:allTests").report_dirs, [reports.join("jvmTest")]);
     assert!(by_label("Gradle: :shared:linkDebugExecutableIosArm64").report_dirs.is_empty());
 }
 
@@ -145,9 +107,9 @@ fn a_platform_file_runs_that_platforms_tests() {
 #[test]
 fn an_intermediate_source_set_runs_the_tests_of_the_targets_it_groups() {
     let dir = module_with("jvm(); iosArm64(); iosX64(); linuxX64()");
-    assert_eq!(file_task_args(&dir, "src/iosMain/kotlin/A.kt").unwrap(), ["iosArm64Test", "iosX64Test"]);
-    assert_eq!(file_task_args(&dir, "src/nativeMain/kotlin/A.kt").unwrap(), ["iosArm64Test", "iosX64Test", "linuxX64Test"]);
-    assert_eq!(file_task_args(&dir, "src/appleMain/kotlin/A.kt").unwrap(), ["iosArm64Test", "iosX64Test"]);
+    assert_eq!(file_task_args(&dir, "src/iosMain/kotlin/A.kt").unwrap(), ["iosX64Test"]);
+    assert_eq!(file_task_args(&dir, "src/nativeMain/kotlin/A.kt").unwrap(), ["iosX64Test", "linuxX64Test"]);
+    assert_eq!(file_task_args(&dir, "src/appleMain/kotlin/A.kt").unwrap(), ["iosX64Test"]);
 }
 
 #[test]
@@ -190,14 +152,12 @@ fn a_browser_call_outside_a_js_target_is_not_attributed_to_it() {
 #[test]
 fn android_native_targets_are_native_ones_unlike_the_android_target() {
     let found = targets("kotlin { androidTarget(); androidNativeArm64(); androidNativeX64() }");
-    assert_eq!(names("kotlin { androidTarget(); androidNativeArm64() }"), ["androidNativeArm64"]);
     assert_eq!(
         task_names(&found),
         [
             "allTests",
-            "androidNativeArm64Test",
+            "testDebugUnitTest",
             "linkDebugExecutableAndroidNativeArm64",
-            "androidNativeX64Test",
             "linkDebugExecutableAndroidNativeX64",
         ]
     );
@@ -212,8 +172,8 @@ fn a_js_targets_tests_are_reported_by_its_environments() {
         let task = project_tasks(dir.path()).into_iter().find(|t| t.label == label).unwrap();
         task.report_dirs.iter().map(|d| d.file_name().unwrap().to_str().unwrap().to_string()).collect::<Vec<_>>()
     };
-    assert_eq!(reports("Gradle: jsTest"), ["jsNodeTest", "jsBrowserTest", "jsD8Test"]);
-    assert_eq!(reports("Gradle: allTests"), ["jvmTest", "jsNodeTest", "jsBrowserTest", "jsD8Test"]);
+    assert_eq!(reports("Gradle: jsTest"), ["jsNodeTest", "jsBrowserTest"]);
+    assert_eq!(reports("Gradle: allTests"), ["jvmTest", "jsNodeTest", "jsBrowserTest"]);
 }
 
 /// The build that registers a plugin names it, and what the plugin applies.
@@ -237,4 +197,60 @@ fn the_build_that_makes_the_plugins_offers_no_tasks() {
     write("shared/build.gradle.kts", "plugins { id(\"app.library\") }\n");
     let labels: Vec<String> = project_tasks(dir.path()).into_iter().map(|task| task.label).collect();
     assert_eq!(labels, ["Gradle: :shared:allTests", "Gradle: :shared:jvmTest"]);
+}
+
+#[test]
+fn an_android_source_set_runs_the_tests_that_need_no_device() {
+    let dir = module_with("androidTarget(); jvm(\"desktop\")");
+    for set in ["androidMain", "androidUnitTest"] {
+        assert_eq!(file_task_args(&dir, &format!("src/{set}/kotlin/A.kt")).unwrap(), ["testDebugUnitTest"], "{set}");
+    }
+    assert_eq!(file_task_args(&dir, "src/androidInstrumentedTest/kotlin/A.kt"), None);
+    let library = module_with("android { withHostTest { } }");
+    assert_eq!(file_task_args(&library, "src/androidHostTest/kotlin/A.kt").unwrap(), ["testAndroidHostTest"]);
+}
+
+#[test]
+fn a_build_file_marks_the_lines_that_run_tests() {
+    let build = "plugins { kotlin(\"multiplatform\") }\nkotlin {\n    jvm()\n    iosArm64()\n}\n";
+    let marked: Vec<(usize, String)> =
+        task_targets(Path::new("/p/shared/build.gradle.kts"), build).into_iter().map(|target| (target.line, target.label)).collect();
+    assert_eq!(marked, [(1, "allTests".to_string()), (2, "jvmTest".to_string())]);
+    assert!(task_targets(Path::new("/p/shared/src/jvmMain/kotlin/Build.kt"), build).is_empty());
+}
+
+fn marked(kind: RunKind, entry_point: &str) -> RunTarget {
+    RunTarget { line: 0, kind, entry_point: entry_point.to_string(), label: String::new() }
+}
+
+#[test]
+fn a_marked_line_runs_its_task_in_the_module_of_the_file() {
+    let dir = project();
+    let task = target_task(dir.path(), &dir.path().join("shared/build.gradle.kts"), &marked(RunKind::Task, "allTests")).unwrap();
+    assert_eq!(task.command.args, ["--console=plain", ":shared:allTests"]);
+    assert_eq!(task.report_dirs, [dir.path().join("shared/build/test-results/jvmTest")]);
+}
+
+/// The JVM extension runs its own; the tests of the other targets are not in the
+/// task it runs, which then passed with none run.
+#[test]
+fn a_test_the_jvm_does_not_run_goes_to_the_task_of_its_target() {
+    let run = |targets: &str, set: &str, filter: &str| {
+        let dir = module_with(targets);
+        let file = dir.path().join(format!("src/{set}/kotlin/ATest.kt"));
+        let task = target_task(dir.path(), &file, &marked(RunKind::SingleTest, filter))?;
+        assert!(!task.report_dirs.is_empty());
+        Some(task.command.args[1..].join(" "))
+    };
+    let all = "jvm(); js { nodejs() }; iosX64(); iosArm64(); androidTarget()";
+    assert_eq!(run(all, "jvmTest", "a.ATest#b"), None);
+    assert_eq!(run(all, "commonTest", "a.ATest#b"), None);
+    assert_eq!(run(all, "jsTest", "a.ATest#b").unwrap(), "jsNodeTest --tests a.ATest.b");
+    assert_eq!(run(all, "iosTest", "a.ATest$In#b,a.C").unwrap(), "iosX64Test --tests a.ATest.In.b --tests a.C");
+    assert_eq!(run(all, "androidUnitTest", "a.ATest").unwrap(), "testDebugUnitTest --tests a.ATest");
+    assert_eq!(run("iosArm64()", "iosTest", "a.ATest"), None, "it runs on a device only");
+    assert_eq!(run("androidTarget(); iosX64()", "commonTest", "a.ATest").unwrap(), "testDebugUnitTest --tests a.ATest");
+    assert_eq!(run("js { nodejs() }; linuxX64()", "commonTest", "a.A").unwrap(), "jsNodeTest --tests a.A linuxX64Test --tests a.A");
+    let ordinary = tempfile::tempdir().unwrap();
+    assert!(target_task(ordinary.path(), &ordinary.path().join("src/test/kotlin/A.kt"), &marked(RunKind::Test, "A")).is_none());
 }

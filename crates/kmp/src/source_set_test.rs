@@ -95,3 +95,12 @@ fn the_build_logic_of_an_ordinary_module_is_not_asked() {
     assert_eq!(set_of("main"), None);
     assert!(set_of("commonMain").is_some());
 }
+
+#[test]
+fn an_android_source_set_goes_by_its_own_name() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("build.gradle.kts"), "plugins { alias(libs.plugins.kotlinMultiplatform) }\nkotlin { androidTarget(); jvm() }\n").unwrap();
+    let set_of = |set: &str| source_set(dir.path(), &dir.path().join(format!("src/{set}/kotlin/A.kt"))).unwrap();
+    assert_eq!(set_of("androidUnitTest"), "androidUnitTest");
+    assert_eq!(set_of("androidMain"), "androidMain");
+}

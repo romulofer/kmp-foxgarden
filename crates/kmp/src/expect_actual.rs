@@ -12,10 +12,11 @@
 use std::path::{Path, PathBuf};
 
 use fg_extension::{Counterpart, FileDiagnostic, ProblemSeverity};
+use foxgarden_gradle_logic::targets;
 
 use crate::declarations::{Declaration, Kind, Role, declarations};
 use crate::source_set::{Located, SOURCE_DIRS, locate};
-use crate::tasks::{covered, targets};
+use crate::tasks::covered;
 
 /// The declarations facing the one on the line containing `byte` in `file`:
 /// every `actual` of an `expect` and every `expect` of an `actual`, across the

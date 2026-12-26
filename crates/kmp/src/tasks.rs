@@ -9,8 +9,8 @@
 
 use std::path::{Path, PathBuf};
 
-use fg_extension::{CommandSpec, ProjectTask};
-use foxgarden_gradle_logic::BuildLogic;
+use fg_extension::{CommandSpec, ProjectTask, RunKind, RunTarget};
+use foxgarden_gradle_logic::{BuildLogic, Kind, NATIVE_PREFIXES, Target, capitalized, is_build_file, targets, test_task_lines};
 
 use crate::source_set::{Located, locate};
 
@@ -22,110 +22,15 @@ const SKIPPED: [&str; 7] = [".git", ".gradle", ".idea", "build", "node_modules",
 /// `libs/core`-style layouts.
 const MAX_DEPTH: usize = 2;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Kind {
-    Jvm,
-    Js,
-    Native,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Target {
-    pub(crate) name: String,
-    kind: Kind,
-    /// A JS target whose block calls `browser()`: only those have a dev
-    /// server to run (`nodejs()` ones have `<name>NodeRun`, not offered).
-    browser: bool,
-}
-
-/// What follows one of `NATIVE_PREFIXES` in a target's name. Build logic has
-/// functions of its own that begin like one (`iosTargets()`).
-const NATIVE_ARCHITECTURES: [&str; 8] = ["X64", "X86", "Arm64", "SimulatorArm64", "DeviceArm64", "Arm32", "Arm32Hfp", "ArmV7k"];
-
-impl Target {
-    /// The tasks that may run its tests, each with a report directory of its name.
-    fn test_tasks(&self) -> Vec<String> {
-        let environments: &[&str] = if self.kind == Kind::Js { &["Node", "Browser", "D8"] } else { &[""] };
-        environments.iter().map(|environment| format!("{}{environment}Test", self.name)).collect()
-    }
-}
-
-const NATIVE_PREFIXES: [&str; 7] = ["ios", "macos", "tvos", "watchos", "linux", "mingw", "androidNative"];
-
-/// The targets a build file declares, in declaration order.
-pub(crate) fn targets(build_file: &str) -> Vec<Target> {
-    let mut found: Vec<Target> = Vec::new();
-    // The target whose block a following `browser()` belongs to.
-    let mut current: Option<usize> = None;
-    for line in build_file.lines().map(str::trim).filter(|l| !l.starts_with("//")) {
-        let bytes = line.as_bytes();
-        let mut at = 0;
-        while at < bytes.len() {
-            if !(bytes[at].is_ascii_alphabetic()) || (at > 0 && is_word(bytes[at - 1])) {
-                at += 1;
-                continue;
-            }
-            let end = (at..bytes.len()).find(|&i| !is_word(bytes[i])).unwrap_or(bytes.len());
-            let word = &line[at..end];
-            let rest = line[end..].trim_start();
-            at = end;
-            let called = rest.starts_with('(') || rest.starts_with('{');
-            if word == "browser" && called {
-                if let Some(target) = current.and_then(|i| found.get_mut(i)).filter(|t| t.kind == Kind::Js) {
-                    target.browser = true;
-                }
-                continue;
-            }
-            let Some(kind) = kind_of(word) else { continue };
-            if !called {
-                continue;
-            }
-            // `jvm("desktop")` renames the target, and with it its tasks.
-            let name = rest
-                .strip_prefix('(')
-                .and_then(|args| args.strip_prefix('"'))
-                .and_then(|args| args.split('"').next())
-                .filter(|name| !name.is_empty() && name.bytes().all(is_word))
-                .unwrap_or(word);
-            current = found.iter().position(|t| t.name == name);
-            if current.is_none() {
-                found.push(Target { name: name.to_string(), kind, browser: false });
-                current = Some(found.len() - 1);
-            }
-        }
-    }
-    found
-}
-
-fn is_word(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric() || byte == b'_'
-}
-
-fn kind_of(word: &str) -> Option<Kind> {
-    match word {
-        "jvm" => Some(Kind::Jvm),
-        "js" | "wasmJs" => Some(Kind::Js),
-        _ => NATIVE_PREFIXES
-            .iter()
-            .any(|prefix| word.strip_prefix(prefix).is_some_and(|rest| NATIVE_ARCHITECTURES.contains(&rest)))
-            .then_some(Kind::Native),
-    }
-}
-
-fn capitalized(name: &str) -> String {
-    let mut chars = name.chars();
-    chars.next().map(|c| c.to_ascii_uppercase().to_string() + chars.as_str()).unwrap_or_default()
-}
-
 /// The task names a module with `targets` offers, `allTests` first.
 fn task_names(targets: &[Target]) -> Vec<String> {
     let mut names = vec!["allTests".to_string()];
     for target in targets {
-        names.push(format!("{}Test", target.name));
+        names.extend(target.test_task().map(str::to_string));
         if target.kind == Kind::Native {
             names.push(format!("linkDebugExecutable{}", capitalized(&target.name)));
         }
-        if target.browser {
+        if target.has_browser() {
             names.push(format!("{}BrowserDevelopmentRun", target.name));
         }
     }
@@ -166,6 +71,11 @@ fn gradle_program(root: &Path) -> PathBuf {
     if wrapper.is_file() { wrapper } else { PathBuf::from(if cfg!(windows) { "gradle.bat" } else { "gradle" }) }
 }
 
+/// The task `name` of the module at `path`. The root's needs no path.
+fn in_module(path: &str, name: &str) -> String {
+    if path.is_empty() { name.to_string() } else { format!("{path}:{name}") }
+}
+
 /// The task running `names` (task names within the module at `path`) for the
 /// module in `dir`, launched from `root`. A test task reports into a directory
 /// named after it, and `allTests` runs every target's.
@@ -177,12 +87,11 @@ fn build_task(root: &Path, dir: &Path, path: &str, names: &[String], declared: &
     let mut report_dirs = Vec::new();
     let mut labels = Vec::new();
     for name in names {
-        // The root module's tasks need no project path.
-        let task = if path.is_empty() { name.clone() } else { format!("{path}:{name}") };
+        let task = in_module(path, name);
         if name == "allTests" {
-            report_dirs.extend(declared.iter().flat_map(Target::test_tasks).map(|task| results.join(task)));
-        } else if let Some(target) = declared.iter().find(|t| *name == format!("{}Test", t.name)) {
-            report_dirs.extend(target.test_tasks().into_iter().map(|task| results.join(task)));
+            report_dirs.extend(declared.iter().flat_map(Target::reporting_tasks).map(|task| results.join(task)));
+        } else if let Some(target) = declared.iter().find(|t| t.test_task() == Some(name)) {
+            report_dirs.extend(target.reporting_tasks().into_iter().map(|task| results.join(task)));
         }
         labels.push(task.clone());
         args.push(task);
@@ -212,6 +121,8 @@ pub(crate) fn covered<'a>(base: &str, declared: &'a [Target]) -> Vec<&'a Target>
         .iter()
         .filter(|t| match base {
             "common" => true,
+            // Its test source sets are called by where they run.
+            "android" | "androidUnit" | "androidHost" => t.kind == Kind::Android,
             "native" => t.kind == Kind::Native,
             "apple" => apple.iter().any(|p| t.name.starts_with(p)) && t.kind == Kind::Native,
             _ => t.name == base || (NATIVE_PREFIXES.contains(&base) && t.kind == Kind::Native && t.name.starts_with(base)),
@@ -232,14 +143,65 @@ pub fn file_task(root: &Path, file: &Path) -> Option<ProjectTask> {
     let names: Vec<String> = if base == "common" {
         vec!["allTests".to_string()]
     } else {
-        covered(base, &declared).iter().map(|t| format!("{}Test", t.name)).collect()
+        covered(base, &declared).iter().filter_map(|t| t.test_task().map(str::to_string)).collect()
     };
     if names.is_empty() {
         return None;
     }
-    let relative = dir.strip_prefix(root).ok()?;
-    let path: String = relative.iter().filter_map(|p| p.to_str()).map(|p| format!(":{p}")).collect();
+    let path = BuildLogic::new(root).project_path(&dir)?;
     Some(build_task(root, &dir, &path, &names, &declared))
+}
+
+/// The lines of a module's build file that a ▶ runs tests from: `kotlin { }` and
+/// each target that has any.
+pub fn task_targets(file: &Path, source: &str) -> Vec<RunTarget> {
+    if !is_build_file(file) {
+        return Vec::new();
+    }
+    let lines = test_task_lines(source).into_iter();
+    lines.map(|(line, task)| RunTarget { line, kind: RunKind::Task, entry_point: task.clone(), label: task }).collect()
+}
+
+/// The task that a ▶ on `target` in `file` runs: one of [`task_targets`], or some
+/// tests in a source set that the JVM does not run.
+pub fn target_task(root: &Path, file: &Path, target: &RunTarget) -> Option<ProjectTask> {
+    if target.kind == RunKind::Task {
+        let dir = file.parent()?;
+        let logic = BuildLogic::new(root);
+        let declared = targets(&logic.multiplatform_build(dir)?);
+        return Some(build_task(root, dir, &logic.project_path(dir)?, std::slice::from_ref(&target.entry_point), &declared));
+    }
+    let located = locate(root, file)?;
+    let declared = targets(&located.build(root));
+    let base = located.set.strip_suffix("Main").or_else(|| located.set.strip_suffix("Test"))?;
+    let covered = covered(base, &declared);
+    if covered.iter().any(|target| target.kind == Kind::Jvm) {
+        return None;
+    }
+    // Common tests are run once, where that is quickest.
+    let android = covered.iter().find(|target| base == "common" && target.kind == Kind::Android);
+    let tasks: Vec<String> = match android {
+        Some(android) => android.filtered_test_task().into_iter().collect(),
+        None => covered.iter().filter_map(|target| target.filtered_test_task()).collect(),
+    };
+    let path = BuildLogic::new(root).project_path(&located.module)?;
+    (!tasks.is_empty()).then(|| filtered_task(root, &located.module, &path, &tasks, &target.entry_point))
+}
+
+/// The task running those tests of `tasks` that `filter` names, as the JVM
+/// extension writes it: `app.ClockTest#ticks,app.OtherTest`.
+fn filtered_task(root: &Path, dir: &Path, path: &str, tasks: &[String], filter: &str) -> ProjectTask {
+    let results = dir.join("build").join("test-results");
+    let mut command = CommandSpec::new(gradle_program(root), root).arg("--console=plain");
+    for task in tasks {
+        command = command.arg(in_module(path, task));
+        for test in filter.split(',') {
+            // A nested class is written with a dot outside of the JVM.
+            command = command.arg("--tests").arg(test.replace(['#', '$'], "."));
+        }
+    }
+    let label = format!("Gradle: {}", command.args[1..].join(" "));
+    ProjectTask { label, command, report_dirs: tasks.iter().map(|task| results.join(task)).collect() }
 }
 
 #[cfg(test)]

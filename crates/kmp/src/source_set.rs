@@ -9,9 +9,9 @@
 
 use std::path::{Path, PathBuf};
 
-use foxgarden_gradle_logic::{is_multiplatform, multiplatform_build, names_multiplatform};
+use foxgarden_gradle_logic::{BuildLogic, targets};
 
-use crate::tasks::{covered, targets};
+use crate::tasks::covered;
 
 /// The directories under `src/<source set>/` that hold sources.
 pub(crate) const SOURCE_DIRS: [&str; 3] = ["kotlin", "java", "resources"];
@@ -31,8 +31,8 @@ pub fn source_set(project_root: &Path, file: &Path) -> Option<String> {
     }
     let declared = targets(&located.build(project_root));
     let grouped: Vec<&str> = covered(base, &declared).iter().map(|t| t.name.as_str()).collect();
-    // A target's own set (`jvmMain`) is already named by its target.
-    if grouped.is_empty() || grouped == [base] {
+    // A target's own set (`jvmMain`, `androidUnitTest`) is already named by its target.
+    if grouped.is_empty() || grouped == [base] || (grouped == ["android"] && base.starts_with("android")) {
         return Some(set);
     }
     Some(format!("{set} ({})", grouped.join(", ")))
@@ -45,9 +45,9 @@ pub(crate) struct Located {
 }
 
 impl Located {
-    /// The code that says what the module is built for ([`multiplatform_build`]).
+    /// The code that says what the module is built for ([`BuildLogic::multiplatform_build`]).
     pub(crate) fn build(&self, project_root: &Path) -> String {
-        multiplatform_build(project_root, &self.module).unwrap_or_default()
+        BuildLogic::new(project_root).multiplatform_build(&self.module).unwrap_or_default()
     }
 }
 
@@ -65,7 +65,8 @@ pub(crate) fn locate(project_root: &Path, file: &Path) -> Option<Located> {
     // `main` and `test` are an ordinary module's, whose build logic is not read
     // to find out: this is asked at each change of tab.
     let is_ordinary = ["main", "test"].contains(&set);
-    let applies = if is_ordinary { names_multiplatform(&module) } else { is_multiplatform(project_root, &module) };
+    let logic = BuildLogic::new(project_root);
+    let applies = if is_ordinary { logic.names_multiplatform(&module) } else { logic.is_multiplatform(&module) };
     applies.then(|| Located { module, set: set.to_string() })
 }
 

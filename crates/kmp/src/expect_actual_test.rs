@@ -158,6 +158,21 @@ fn an_actual_in_a_set_no_declared_target_matches_is_not_second_guessed() {
     assert!(messages(&dir).is_empty());
 }
 
+#[test]
+fn an_android_target_needs_an_actual_too() {
+    let dir = targeted_module(&[
+        ("src/commonMain/kotlin/Platform.kt", "expect fun name(): String\n"),
+        ("src/desktopMain/kotlin/Platform.jvm.kt", "actual fun name(): String = \"jvm\"\n"),
+    ]);
+    let build = |plugin: &str| std::fs::write(dir.path().join("build.gradle.kts"), format!("plugins {{ {plugin} }}\nkotlin {{ androidTarget(); jvm(\"desktop\") }}\n")).unwrap();
+    build("kotlin(\"multiplatform\")");
+    assert_eq!(messages(&dir), vec!["expect 'name' has no actual for android"]);
+    // A set of the project's own that both use.
+    std::fs::create_dir_all(dir.path().join("src/jvmCommon/kotlin")).unwrap();
+    std::fs::write(dir.path().join("src/jvmCommon/kotlin/Platform.kt"), "actual fun name(): String = \"both\"\n").unwrap();
+    assert!(messages(&dir).is_empty());
+}
+
 fn definitions_at(dir: &tempfile::TempDir, relative: &str, needle: &str) -> Vec<Counterpart> {
     let file = dir.path().join(relative);
     let source = std::fs::read_to_string(&file).unwrap();
