@@ -18,9 +18,9 @@ const KOTLIN: &str = "kotlin";
 pub(crate) const TEMPLATE: &str = "multiplatform";
 
 /// The Kotlin release the generated build pins: a resolvable plugin version,
-/// so the project builds without the user picking one. 2.3 is the first this
-/// was verified with on a current JDK (2.0.21's compiler fails on JDK 26).
-const KOTLIN_VERSION: &str = "2.3.0";
+/// so the project builds without the user picking one. It was built and run
+/// on JDK 26, where the compilers up to 2.1 fail.
+const KOTLIN_VERSION: &str = "2.4.21";
 
 const GITIGNORE: &str = "build/\n.gradle/\n.kotlin/\n.idea/\n*.iml\n";
 
